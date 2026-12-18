@@ -85,8 +85,9 @@ final class UnwrapShaders {
             if (part < 2 && tear.x > -1.) {
                 // Transport the two surface tangents through the same deformation as the vertex.
                 float s = sign(n.z);
-                vec3 dx = vec3(.002, 0., -.002*n.x/n.z);
-                vec3 dy = vec3(0., .002, -.002*n.y/n.z);
+                float nz = abs(n.z) < 1e-4 ? (n.z < 0. ? -1e-4 : 1e-4) : n.z;
+                vec3 dx = vec3(.002, 0., -.002*n.x/nz);
+                vec3 dy = vec3(0., .002, -.002*n.y/nz);
                 p = bend(point, pattern, s);
                 vec3 a = bend(point + dx, pattern + dx.xy, s) - p;
                 vec3 b = bend(point + dy, pattern + dy.xy, s) - p;
@@ -114,15 +115,16 @@ final class UnwrapShaders {
             vec3 light = normalize(vec3(-.52,.74,.63));
             float facing = clamp(dot(n,v), 0., 1.);
             float key = max(0., dot(light,n));
-            float sheen = max(0., dot(n,normalize(light+v)));
+            float sheen = max(1e-5, dot(n,normalize(light+v)));
+            float rim = max(1e-5, 1.-facing);
             if (uv.x > .5) {
-                float glint = max(0., dot(n, normalize(vec3(-.34,.48,.81))));
+                float glint = max(1e-5, dot(n, normalize(vec3(-.34,.48,.81))));
                 return vec3(.047,.043,.068) + .047*key + .11*pow(sheen,24.)
                     + .71*pow(glint,135.) + .046*(1.-facing);
             }
             vec3 pearl = mix(vec3(.52,.59,.79), vec3(.956,.967,1.), .63*facing + .51*key);
             pearl += .107*pow(sheen,22.) + vec3(.027,.017,.014)*key;
-            pearl += vec3(.18,.18,.21)*pow(1.-facing,3.);
+            pearl += vec3(.18,.18,.21)*pow(rim,3.);
             pearl += vec3(.095,.041,.024)*max(0.,-n.y)*(.3 + .7*facing);
             return pearl;
         }
@@ -217,6 +219,7 @@ final class UnwrapShaders {
         """ + PEARL + """
         vec4 xray(vec3 pearl, float facing, vec3 n) {
             float rim=1.-facing;
+            float rimSafe=max(1e-5, rim);
             vec3 blue=vec3(.054,.48,.98);
             vec3 ice=vec3(.61,.956,1.);
             float glow=exp(-8.*abs(length(core)-.26));
@@ -225,16 +228,16 @@ final class UnwrapShaders {
             float caustic=sin(9.*local.x+5.*local.z+2.*sin(local.y*6.))*sin(8.*local.y-3.*local.x);
             float haze=sin(local.y*17.+caustic*4.)*sin(17.*local.z+2.*local.x);
             vec3 lit=vec3(.01,.098,.189)+blue*(.54*glow+.40*rim+.07*caustic+.035*haze)
-                + ice*(1.04*pow(rim,2.23)+.51*pow(max(0.,dot(n,normalize(vec3(-.66,.75,.39)))),12.));
-            lit+=vec3(.19,.54,.72)*pow(1.-abs(caustic),10.)*(.26*glow+.14*rim);
+                + ice*(1.04*pow(rimSafe,2.23)+.51*pow(max(1e-5,dot(n,normalize(vec3(-.66,.75,.39)))),12.));
+            lit+=vec3(.19,.54,.72)*pow(max(1e-5,1.-abs(caustic)),10.)*(.26*glow+.14*rim);
             if (uv.x>.5) {
-                lit=vec3(.003,.042,.084)+ice*(.89*pow(rim,1.52)+.88*pow(max(0.,dot(n,normalize(vec3(-.4,.4,.84)))),80.));
+                lit=vec3(.003,.042,.084)+ice*(.89*pow(rimSafe,1.52)+.88*pow(max(1e-5,dot(n,normalize(vec3(-.4,.4,.84)))),80.));
                 veil=1.;
             }
             // Soft, directional kick across the whole shell while the lamp comes up to power.
             float kick=4.*scene.x*(1.-scene.x);
             vec4 c=mix(vec4(pearl,1.),vec4(lit,veil),scene.x);
-            c.rgb+=ice*kick*(.067+.29*pow(max(0.,dot(n,normalize(vec3(-.6,.65,.49)))),2.));
+            c.rgb+=ice*kick*(.067+.29*pow(max(1e-5,dot(n,normalize(vec3(-.6,.65,.49)))),2.));
             return c;
         }
 
@@ -256,10 +259,10 @@ final class UnwrapShaders {
                 return;
             }
             float facing = clamp(dot(n,v),0.,1.);
-            float shine = max(0.,dot(n,normalize(vec3(-.39,.69,.7)+v)));
+            float shine = max(1e-5,dot(n,normalize(vec3(-.39,.69,.7)+v)));
             vec3 pearl = cursor(n,v);
             if (part == 3) {
-                pearl = vec3(.09,.358,.682) + vec3(1.35,1.,.74)*pow(1.-facing,.93)
+                pearl = vec3(.09,.358,.682) + vec3(1.35,1.,.74)*pow(max(1e-5,1.-facing),.93)
                     + vec3(.24,.34,.37)*max(0.,n.y) + .39*pow(shine,12.);
             } else if (part == 4) pearl = tile(pearl,n);
             color = part == 2 && scene.x > 0. ? xray(pearl, facing, n) : vec4(pearl*illumination, 1.);
@@ -313,11 +316,11 @@ final class UnwrapShaders {
                 // The dot is drawn in the inner half of this square (r, twice d); the ripple goes out across all of it,
                 // to twice the reach it had in a square half this size.
                 float r = 2.*d;
-                float aa = fwidth(r);
+                float aa = max(1e-4, fwidth(r));
                 float radius = .302 + .032*sin(6.283*pulse);
                 float ink = 1.-smoothstep(radius-aa, radius+aa,r);
                 float edge = 1.-smoothstep(radius+.064-aa,radius+.064+aa,r);
-                float ripple = 1.-smoothstep(.016, .016+fwidth(d), abs(d - .2 - .74*pulse));
+                float ripple = 1.-smoothstep(.016, .016+max(1e-4, fwidth(d)), abs(d - .2 - .74*pulse));
                 // A soft glow of the dot's own color around it, breathing with the pulse, so it reads on any part of the
                 // pouch; the ripple goes out in that color too.
                 float glow = exp(-pow(max(0., r - radius) / .38, 2.)) * (.7 + .2*sin(6.283*pulse)) * (1. - smoothstep(.85, 1., r));

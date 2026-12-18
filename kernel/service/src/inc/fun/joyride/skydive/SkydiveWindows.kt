@@ -4,12 +4,13 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.InputMethod
 import android.app.KeyguardManager
 import android.content.Intent
+import android.os.Build
 import android.os.PowerManager
 import android.text.InputType
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.*
-import android.view.inputmethod.EditorInfo
+import androidx.annotation.RequiresApi
 import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.StartWidget
 
@@ -64,22 +65,10 @@ class SkydiveWindows : AccessibilityService() {
     private var binding: Binding? = null
 
     internal fun clearBinding() { binding = null }
+    internal fun updateBinding(next: Binding?) { binding = next }
 
-    override fun onCreateInputMethod() = object : InputMethod(this) {
-        override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
-            super.onStartInput(attribute, restarting)
-            val active = SkydiveForeground.active ?: return
-            val window = windows.firstOrNull { it.isFocused }
-            binding = if (window != null && window.isActive && attribute.packageName != null)
-                Binding(window.id, attribute.packageName) else null
-            active.observe()
-        }
-        override fun onFinishInput() {
-            super.onFinishInput()
-            binding = null
-            SkydiveForeground.active?.observe()
-        }
-    }
+    @RequiresApi(33)
+    override fun onCreateInputMethod(): InputMethod = SkydiveIme.create(this)
 
     data class Target(val id: Int, val app: String, val keyboard: Int?, val editor: AccessibilityNodeInfo?,
                       val input: Binding? = null)
@@ -88,16 +77,17 @@ class SkydiveWindows : AccessibilityService() {
             !getSystemService(PowerManager::class.java)!!.isInteractive) return null
         val all = windows
         val focused = all.firstOrNull { it.isFocused } ?: return null
-        if (focused.displayId != 0) return null
+        if (Build.VERSION.SDK_INT >= 30 && focused.displayId != 0) return null
         if (binding?.window != focused.id) binding = null
         val root = focused.root
         // A system window must identify itself through its tree, never a stale editor binding.
         if (focused.type != AccessibilityWindowInfo.TYPE_APPLICATION && root == null) return null
         val input = if (root == null) {
+            if (Build.VERSION.SDK_INT < 33) return null
             val bound = binding ?: return null
-            val ime = inputMethod ?: return null
-            val info = ime.currentInputEditorInfo ?: return null
-            if (!focused.isActive || !ime.currentInputStarted || ime.currentInputConnection == null ||
+            val ime = SkydiveIme.snapshot(this) ?: return null
+            val info = ime.info ?: return null
+            if (!focused.isActive || !ime.started || ime.connection == null ||
                 !bound.matches(focused.id, info.packageName, info.inputType)) return null
             bound
         } else null

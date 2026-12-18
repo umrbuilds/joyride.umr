@@ -32,6 +32,7 @@ class SkydiveForeground : android.app.Service() {
     private var controls: SkydiveOverlays? = null
     private var gesture: SkydiveGesture? = null
     private var peer: SkydivePeer? = null
+    private var geminiAgent: GeminiScreenAgent? = null
     private var target: SkydiveWindows.Target? = null
     private var serial = 0L
     private var w = 0
@@ -50,7 +51,12 @@ class SkydiveForeground : android.app.Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop") { end(); stopSelf(); return START_NOT_STICKY }
         if (active != null) return START_NOT_STICKY
-        val projection = intent?.getParcelableExtra("projection", Intent::class.java)
+        val projection = if (Build.VERSION.SDK_INT >= 33) {
+            intent?.getParcelableExtra("projection", Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent?.getParcelableExtra("projection")
+        }
         val task = intent?.getStringExtra("task")
         val access = SkydiveWindows.instance
         if (access == null || task == null || projection == null) { stopSelf(); return START_NOT_STICKY }
@@ -62,23 +68,44 @@ class SkydiveForeground : android.app.Service() {
         val note = Notification.Builder(this, "session").setSmallIcon(R.drawable.notification_cursor)
             .setContentTitle(getString(R.string.session_active)).setContentText("Tap to stop sharing and control")
             .setContentIntent(stop).setOngoing(true).build()
-        val audio = if (task.isEmpty()) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+        val hasMic = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val audio = if (hasMic && Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
         startForeground(1, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or audio)
         active = this
-        registerReceiver(locked, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(locked, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(locked, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        }
         try {
-            screen = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
+            screen = windowBounds()
             controls = SkydiveOverlays(ax, timing.getJSONObject("overlay").getLong("announcementMs"))
             gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"))
             MainActivity.update(getString(R.string.connecting))
             StartWidget.refresh(this)
             check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
-            peer = SkydivePeer(this, task, projection, captureSize()).also { it.start() }
-            main.postDelayed(deadline, handshake.toLong())
+            val useGemini = intent?.getBooleanExtra("gemini", true) == true
+            if (useGemini) {
+                geminiAgent = GeminiScreenAgent(this, task, projection, screen).also { it.start() }
+            } else {
+                peer = SkydivePeer(this, task, projection, captureSize()).also { it.start() }
+                main.postDelayed(deadline, handshake.toLong())
+            }
             main.postDelayed({ end(getString(R.string.pill_timeout), timedOut = true) },
                 transport.getLong("skydiveCallMs"))
         } catch (_: Exception) { end("Could not start screen sharing. Check app control and try again.") }
         return START_NOT_STICKY
+    }
+
+    private fun windowBounds(): Rect {
+        val wm = ax.getSystemService(WindowManager::class.java)!!
+        if (Build.VERSION.SDK_INT >= 30) return wm.maximumWindowMetrics.bounds
+        val size = android.graphics.Point()
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealSize(size)
+        return Rect(0, 0, size.x, size.y)
     }
 
     fun connected(voice: Boolean) {
@@ -90,7 +117,7 @@ class SkydiveForeground : android.app.Service() {
         Log.i("Joyride", "Connected in ${SystemClock.elapsedRealtime()-start} ms")
     }
 
-    private fun captureSize() = SkydiveVideo.captureSize(screen.width(), screen.height())
+    private fun captureSize() = SkydiveVideo.deviceCaptureSize(screen.width(), screen.height())
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -99,7 +126,7 @@ class SkydiveForeground : android.app.Service() {
 
     fun observe() {
         if (active !== this) return
-        val bounds = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
+        val bounds = windowBounds()
         val resized = bounds != screen
         val next = runCatching { ax.target() }.getOrNull()
         if (!resized && target == next) return
@@ -110,6 +137,7 @@ class SkydiveForeground : android.app.Service() {
             w = 0
             h = 0
             peer?.resize(captureSize())
+            geminiAgent?.resize(screen)
         }
         controls?.targetChanged(next != null)
         target = next
@@ -160,6 +188,8 @@ class SkydiveForeground : android.app.Service() {
                 "press_key" -> done(when (p.getString("key").lowercase()) {
                     "back","esc","escape","browser_back","browserback","alt+left" ->
                         ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                    "home" -> ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+                    "recents" -> ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
                     "spotlight" -> {
                         val home = packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
                         val pkg = home?.activityInfo?.packageName ?: return done(false)
@@ -173,6 +203,19 @@ class SkydiveForeground : android.app.Service() {
         } catch (_: Exception) { done(false) }
     }
 
+    fun geminiAnnounce(text: String) {
+        if (active === this && text.isNotBlank()) controls?.announce(text)
+    }
+
+    fun dispatchGemini(method: String, p: JSONObject, width: Int, height: Int, done: (Boolean) -> Unit) {
+        if (active !== this) return done(false)
+        w = width
+        h = height
+        observe()
+        p.put("input_window", generation)
+        dispatch(method, p, done)
+    }
+
     fun end(reason: String? = null, timedOut: Boolean = false, accessDenied: Boolean = false) {
         if (active !== this) return
         active = null
@@ -180,8 +223,11 @@ class SkydiveForeground : android.app.Service() {
         generation = -1
         main.removeCallbacksAndMessages(null)
         gesture?.cancel()
-        unregisterReceiver(locked)
+        runCatching { unregisterReceiver(locked) }
         peer?.close()
+        peer = null
+        geminiAgent?.close()
+        geminiAgent = null
         val pillShown = try {
             timedOut && reason != null && controls?.showEndPill(reason) == true
         } catch (e: RuntimeException) {

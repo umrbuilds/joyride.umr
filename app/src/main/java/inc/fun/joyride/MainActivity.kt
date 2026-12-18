@@ -22,12 +22,12 @@ import android.view.*
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.animation.DecelerateInterpolator
 import android.widget.*
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.browser.auth.AuthTabIntent
 import androidx.browser.customtabs.CustomTabsClient
 import inc.`fun`.joyride.art.*
+import inc.`fun`.joyride.skydive.GeminiVoiceRecorder
 import inc.`fun`.joyride.skydive.SkydiveForeground
 import inc.`fun`.joyride.skydive.SkydiveWindows
 import kotlinx.coroutines.*
@@ -43,6 +43,8 @@ class MainActivity : ComponentActivity() {
     }
     private enum class Page { WELCOME, SIGN_IN, ACCESS, HOME }
     private val login by lazy { ChatLogin(applicationContext) }
+    private val bridge by lazy { GeminiBridge(applicationContext) }
+    private val hasAccount get() = bridge.connected || login.signedIn
     private val setup by lazy { getSharedPreferences("setup", MODE_PRIVATE) }
     private val live get() = SkydiveForeground.active != null
     private val connected get() = SkydiveWindows.instance != null
@@ -52,7 +54,9 @@ class MainActivity : ComponentActivity() {
     private val controlsWait = ControlsWait()
     private val main = Handler(Looper.getMainLooper())
     private val reconnectTimeout = Runnable { refresh() }
-    private val back = OnBackInvokedCallback { goBack() }
+    private val back = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = goBack()
+    }
     private lateinit var container: ScrollView
     private lateinit var pages: FrameLayout
     private val current get() = pages.getChildAt(pages.childCount - 1)
@@ -65,6 +69,7 @@ class MainActivity : ComponentActivity() {
     private var widgetStart = false
     private var offerWidget = false
     private var pendingStart = false
+    private var pendingTask = ""
     private var popup: PopupMenu? = null
     private var dialog: AlertDialog? = null
 
@@ -74,13 +79,27 @@ class MainActivity : ComponentActivity() {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
             setOnApplyWindowInsetsListener { v, insets ->
-                val safe = insets.getInsets(WindowInsets.Type.systemBars() or
-                    WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-                val pad = ((windowManager.currentWindowMetrics.bounds.width() - safe.left - safe.right - dp(520)) / 2).coerceAtLeast(0)
-                v.setPadding(safe.left + pad, safe.top, safe.right + pad, safe.bottom)
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val safe = insets.getInsets(WindowInsets.Type.systemBars() or
+                        WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+                    val pad = ((windowManager.currentWindowMetrics.bounds.width() - safe.left - safe.right - dp(520)) / 2).coerceAtLeast(0)
+                    v.setPadding(safe.left + pad, safe.top, safe.right + pad, safe.bottom)
+                } else {
+                    @Suppress("DEPRECATION")
+                    val left = insets.systemWindowInsetLeft
+                    @Suppress("DEPRECATION")
+                    val top = insets.systemWindowInsetTop
+                    @Suppress("DEPRECATION")
+                    val right = insets.systemWindowInsetRight
+                    @Suppress("DEPRECATION")
+                    val bottom = insets.systemWindowInsetBottom
+                    val pad = ((resources.displayMetrics.widthPixels - left - right - dp(520)) / 2).coerceAtLeast(0)
+                    v.setPadding(left + pad, top, right + pad, bottom)
+                }
                 insets
             }
         }
+        onBackPressedDispatcher.addCallback(this, back)
         pages = FrameLayout(this)
         container.addView(pages, MATCH_PARENT, MATCH_PARENT)
         setContentView(container)
@@ -96,7 +115,7 @@ class MainActivity : ComponentActivity() {
             live -> Page.HOME
             saved != null -> saved
             !setup.getBoolean("welcomed", false) -> Page.WELCOME
-            !login.signedIn -> Page.SIGN_IN
+            !hasAccount -> Page.SIGN_IN
             !setup.getBoolean("finished", false) -> Page.ACCESS
             else -> Page.HOME
         })
@@ -144,9 +163,7 @@ class MainActivity : ComponentActivity() {
                 .withEndAction { pages.removeView(intro) }.start()
         }
         container.scrollTo(0, 0)
-        onBackInvokedDispatcher.unregisterOnBackInvokedCallback(back)
-        if (next == Page.SIGN_IN || next == Page.ACCESS)
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
+        back.isEnabled = next == Page.SIGN_IN || next == Page.ACCESS
         refresh()
     }
 
@@ -179,11 +196,11 @@ class MainActivity : ComponentActivity() {
             signInError = null
             offerWidget = false
         }
-        if (page == Page.SIGN_IN && awaitingLogin && login.signedIn) {
+        if (page == Page.SIGN_IN && awaitingLogin && hasAccount) {
             awaitingLogin = false
             return show(Page.ACCESS)
         }
-        if ((page == Page.ACCESS || page == Page.HOME) && !login.signedIn && !live) {
+        if ((page == Page.ACCESS || page == Page.HOME) && !hasAccount && !live) {
             pendingStart = false
             controlsWait.deadline = 0L
             return show(Page.SIGN_IN)
@@ -191,13 +208,14 @@ class MainActivity : ComponentActivity() {
         if (page == Page.ACCESS && (accessStep != AccessStep.INTRO || pendingStart) && controlsEnabled) return finishSetup()
         when (val view = current) {
             is SetupView -> if (page == Page.SIGN_IN) {
-                val title = "I'm powered by ChatGPT"
-                if (finishingLogin) view.show(title, getString(R.string.sharing_notice), "Finishing sign-in…", busy = true)
+                val title = "I'm powered by Gemini"
+                if (finishingLogin) view.show(title, "Connecting…", "Connecting…", busy = true)
                 else if (signing) view.show(title, "Finish sign-in in your browser, then return here.",
                     if (browserUrl == null) "Opening sign-in…" else "Continue sign-in", busy = browserUrl == null)
                 else view.show(title,
-                    signInError ?: getString(R.string.sharing_notice),
-                    if (login.signedIn) "Continue" else "Sign in with ChatGPT")
+                    if (bridge.isDirect) "Joyride connects directly to Gemini on your device without an external server."
+                    else (signInError ?: "Joyride connects directly to Gemini or via your private bridge server."),
+                    if (hasAccount) "Continue" else "Connect to Gemini")
             } else {
                 val title = "I can use any app you ask me to"
                 val controls = getString(R.string.controls_name)
@@ -253,8 +271,8 @@ class MainActivity : ComponentActivity() {
             try {
                 tab.launch(authTab, uri, ChatLogin.RETURN_SCHEME)
                 return true
-            } catch (_: ActivityNotFoundException) {
-                // The browser may have changed since the capability check.
+            } catch (_: RuntimeException) {
+                // The browser may not support Auth Tab or changed since the capability check.
             }
         }
         startActivity(Intent(Intent.ACTION_VIEW, uri))
@@ -262,6 +280,99 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun signIn() {
+        val switching = page == Page.HOME && accessDenied
+        if (!switching && hasAccount) return show(Page.ACCESS)
+        if (bridge.isDirect) {
+            accessDenied = false
+            return show(Page.ACCESS)
+        }
+        showGeminiConnectDialog()
+    }
+
+    private fun showGeminiConnectDialog() {
+        dialog?.dismiss()
+        val pad = dp(20)
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, dp(12), pad, 0)
+        }
+        val urlInput = EditText(this).apply {
+            hint = "https://your-joyride-bridge.run.app"
+            setText(bridge.serverUrl())
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine()
+        }
+        val codeInput = EditText(this).apply {
+            hint = "Pairing passcode"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine()
+        }
+        val statusText = TextView(this).apply {
+            setTextColor(Color.parseColor("#B91C1C"))
+            textSize = 13f
+            visibility = View.GONE
+            setPadding(0, dp(8), 0, 0)
+        }
+        layout.addView(TextView(this).apply {
+            text = "Bridge Server URL"
+            textSize = 13f
+        })
+        layout.addView(urlInput)
+        layout.addView(TextView(this).apply {
+            text = "Pairing Passcode"
+            textSize = 13f
+            setPadding(0, dp(12), 0, 0)
+        })
+        layout.addView(codeInput)
+        layout.addView(statusText)
+
+        val alert = AlertDialog.Builder(this)
+            .setTitle("Connect to Gemini Bridge")
+            .setView(layout)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton("Connect", null)
+            .create()
+        alert.setOnShowListener {
+            val btn = alert.getButton(AlertDialog.BUTTON_POSITIVE)
+            btn.setOnClickListener {
+                val url = urlInput.text.toString().trim()
+                val code = codeInput.text.toString().trim()
+                if (url.isEmpty() || code.isEmpty()) {
+                    statusText.text = "Enter both your bridge URL and pairing passcode."
+                    statusText.visibility = View.VISIBLE
+                    return@setOnClickListener
+                }
+                btn.isEnabled = false
+                statusText.visibility = View.GONE
+                loginScope.launch {
+                    val failure = runCatching { bridge.pair(url, code) }.exceptionOrNull()
+                    withContext(Dispatchers.Main) {
+                        btn.isEnabled = true
+                        if (failure == null) {
+                            accessDenied = false
+                            signInError = null
+                            alert.dismiss()
+                            if (page == Page.SIGN_IN) show(Page.ACCESS) else refresh()
+                        } else {
+                            statusText.text = when (failure) {
+                                is GeminiBridge.InvalidServerUrl -> "Enter a valid https:// bridge server URL."
+                                is GeminiBridge.InvalidPasscode -> "Incorrect pairing passcode."
+                                is GeminiBridge.PasscodeNotSetup -> "Open the bridge web page first to set a pairing passcode."
+                                is GeminiBridge.ServerNotConfigured -> "GEMINI_API_KEY is not set on the bridge server."
+                                is UnknownHostException -> "Could not reach that server URL. Check your internet."
+                                else -> failure.message ?: "Could not connect to the bridge."
+                            }
+                            statusText.visibility = View.VISIBLE
+                        }
+                    }
+                }
+            }
+        }
+        dialog = alert
+        alert.show()
+    }
+
+    private fun startLegacySignIn() {
         val switching = page == Page.HOME && accessDenied
         if (!switching && login.signedIn) return show(Page.ACCESS)
         awaitingLogin = true
@@ -376,6 +487,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun addTile() {
+        if (Build.VERSION.SDK_INT < 33) {
+            Toast.makeText(this, R.string.manual_tile, Toast.LENGTH_LONG).show()
+            return
+        }
         val manager = getSystemService(StatusBarManager::class.java)
         if (manager == null) {
             Toast.makeText(this, R.string.manual_tile, Toast.LENGTH_LONG).show()
@@ -418,6 +533,7 @@ class MainActivity : ComponentActivity() {
         options.menu.add(R.string.sign_out).setOnMenuItemClickListener {
             accessDenied = false
             awaitingLogin = false
+            bridge.signOut()
             login.signOut()
             setup.edit().remove("finished").apply()
             message = ""
@@ -433,7 +549,7 @@ class MainActivity : ComponentActivity() {
         if (page != Page.HOME || accessDenied || live || pendingStart) return
         offerWidget = false
         message = ""
-        if (!login.signedIn) return show(Page.SIGN_IN)
+        if (!hasAccount) return show(Page.SIGN_IN)
         pendingStart = true
         controlsWait.begin(SystemClock.uptimeMillis())
         refresh()
@@ -442,7 +558,107 @@ class MainActivity : ComponentActivity() {
     private fun requestVoicePermissions() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
-        else share()
+        else promptTaskOrShare()
+    }
+
+    private fun promptTaskOrShare() {
+        if (!bridge.connected) return share()
+        if (pendingTask.isNotBlank()) return share()
+        dialog?.dismiss()
+        val pad = dp(20)
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, dp(12), pad, 0)
+        }
+        val taskInput = EditText(this).apply {
+            hint = "e.g. Open Settings and turn on Wi-Fi"
+            minLines = 2
+            maxLines = 4
+        }
+        val micStatus = TextView(this).apply {
+            text = "Type a command or tap Speak to talk to Joy."
+            textSize = 13f
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        val recorder = GeminiVoiceRecorder()
+        var isRecording = false
+        val micButton = Button(this).apply {
+            text = "Speak"
+        }
+        micButton.setOnClickListener {
+            if (!isRecording) {
+                if (recorder.start()) {
+                    isRecording = true
+                    micButton.text = "Done speaking"
+                    micStatus.text = "Listening… speak your request now."
+                } else {
+                    micStatus.text = "Microphone unavailable. Type your request above."
+                }
+            } else {
+                isRecording = false
+                micButton.isEnabled = false
+                micButton.text = "Transcribing…"
+                micStatus.text = "Sending voice to Gemini…"
+                val wav = recorder.stop()
+                loginScope.launch {
+                    val result = runCatching { bridge.transcribe(wav) }
+                    withContext(Dispatchers.Main) {
+                        micButton.isEnabled = true
+                        micButton.text = "Speak"
+                        val spoken = result.getOrNull().orEmpty()
+                        if (spoken.isNotBlank()) {
+                            taskInput.setText(spoken)
+                            taskInput.setSelection(spoken.length)
+                            micStatus.text = "Ready! Tap Go to run."
+                        } else {
+                            val err = result.exceptionOrNull()?.message
+                            micStatus.text = err ?: "Didn't catch that. Try again or type above."
+                        }
+                    }
+                }
+            }
+        }
+        layout.addView(taskInput)
+        layout.addView(micStatus)
+        layout.addView(micButton)
+
+        val alert = AlertDialog.Builder(this)
+            .setTitle("Ask Joy (Gemini)")
+            .setView(layout)
+            .setOnCancelListener {
+                if (isRecording) recorder.stop()
+                pendingStart = false
+                refresh()
+            }
+            .setNegativeButton(android.R.string.cancel) { _, _ ->
+                if (isRecording) recorder.stop()
+                pendingStart = false
+                refresh()
+            }
+            .setPositiveButton("Go", null)
+            .create()
+        alert.setOnShowListener {
+            val goBtn = alert.getButton(AlertDialog.BUTTON_POSITIVE)
+            goBtn.setOnClickListener {
+                if (isRecording) recorder.stop()
+                val text = taskInput.text.toString().trim()
+                if (text.isEmpty()) {
+                    micStatus.text = "Enter a request or tap Speak first."
+                    return@setOnClickListener
+                }
+                pendingTask = text
+                alert.dismiss()
+                share()
+            }
+        }
+        alert.setOnDismissListener {
+            if (isRecording) {
+                recorder.stop()
+                isRecording = false
+            }
+        }
+        dialog = alert
+        alert.show()
     }
 
     private fun share() {
@@ -458,7 +674,7 @@ class MainActivity : ComponentActivity() {
     override fun onRequestPermissionsResult(code: Int, names: Array<String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, names, grants)
         if (code != MICROPHONE || !pendingStart) return
-        if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) share()
+        if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) promptTaskOrShare()
         else {
             pendingStart = false
             message = "Allow microphone access to start a voice session."
@@ -470,10 +686,16 @@ class MainActivity : ComponentActivity() {
         super.onActivityResult(code, result, data)
         if (code != SCREEN || !pendingStart) return
         pendingStart = false
-        if (result == RESULT_OK && data != null && login.signedIn && !live) {
+        val taskToRun = pendingTask
+        pendingTask = ""
+        if (result == RESULT_OK && data != null && hasAccount && !live) {
             if (!connected) message = getString(R.string.controls_timeout)
-            else startForegroundService(Intent(this, SkydiveForeground::class.java)
-                .putExtra("projection", data).putExtra("task", ""))
+            else startForegroundService(
+                Intent(this, SkydiveForeground::class.java)
+                    .putExtra("projection", data)
+                    .putExtra("task", taskToRun)
+                    .putExtra("gemini", bridge.connected)
+            )
         }
         refresh()
     }

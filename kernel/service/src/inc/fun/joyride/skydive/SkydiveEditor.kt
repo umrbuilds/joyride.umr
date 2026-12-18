@@ -1,5 +1,6 @@
 package inc.`fun`.joyride.skydive
 
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.KeyEvent
@@ -35,12 +36,12 @@ internal object SkydiveEditor {
         // A keyboard-only editor can accept text and explicit field navigation.
         // There is no node to verify a selection or infer the destination of a tap.
         if (target.input != null) {
-            if (params.optBoolean("require_selection")) return false
-            val ime = ax.inputMethod ?: return false
-            val connection = ime.currentInputConnection ?: return false
-            if (text != null) connection.commitText(text, 1, null)
+            if (Build.VERSION.SDK_INT < 33 || params.optBoolean("require_selection")) return false
+            val ime = SkydiveIme.snapshot(ax) ?: return false
+            val connection = ime.connection ?: return false
+            if (text != null) connection.commitText(text)
             else {
-                val info = ime.currentInputEditorInfo ?: return false
+                val info = ime.info ?: return false
                 val action = navigation(params.getString("key"), info.imeOptions) ?: return false
                 connection.performEditorAction(action)
             }
@@ -49,10 +50,10 @@ internal object SkydiveEditor {
         val node = ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
         if (!node.refresh() || node.windowId != target.id || !node.isEnabled || !node.isFocused ||
             !node.isEditable || node.isPassword || sensitive(node.inputType)) return false
-        val ime = ax.inputMethod
-        val info = ime?.currentInputEditorInfo
+        val ime = if (Build.VERSION.SDK_INT >= 33) SkydiveIme.snapshot(ax) else null
+        val info = ime?.info
         if (info != null && (info.packageName != node.packageName?.toString() || sensitive(info.inputType))) return false
-        val connection = if (info != null && ime.currentInputStarted) ime.currentInputConnection else null
+        val connection = if (info != null && ime.started) ime.connection else null
         val existing = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
         val start = minOf(node.textSelectionStart, node.textSelectionEnd)
         val end = maxOf(node.textSelectionStart, node.textSelectionEnd)
@@ -63,7 +64,7 @@ internal object SkydiveEditor {
         }
         if (text != null) {
             if (connection != null) {
-                connection.commitText(text, 1, null)
+                connection.commitText(text)
                 return true
             }
             // Editors without an IME can still implement ACTION_SET_TEXT. Never
@@ -82,7 +83,7 @@ internal object SkydiveEditor {
         val chord = params.getString("key")
         if (chord == "ctrl+a") {
             if (existing.isEmpty()) return false
-            if (connection != null) { connection.performContextMenuAction(android.R.id.selectAll); return true }
+            if (connection != null) { connection.selectAll(); return true }
             return node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
                 putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
                 putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, existing.length)
@@ -114,7 +115,7 @@ internal object SkydiveEditor {
             }
             else -> {
                 if (!chord.matches(Regex("[a-zA-Z0-9]"))) return false
-                connection.commitText(chord, 1, null)
+                connection.commitText(chord)
                 return true
             }
         }

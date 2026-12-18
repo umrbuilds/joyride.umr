@@ -42,9 +42,15 @@ final class SkydiveSignaling implements AutoCloseable {
             if (code != 400) return "";
             if (detail == null) return "empty";
             try (detail) {
-                byte[] bytes = detail.readNBytes(8192);
-                String message = new String(bytes, StandardCharsets.UTF_8).toLowerCase(java.util.Locale.ROOT);
-                if (message.isBlank()) return "empty";
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[1024];
+                while (out.size() < 8192) {
+                    int n = detail.read(buf, 0, Math.min(buf.length, 8192 - out.size()));
+                    if (n < 0) break;
+                    out.write(buf, 0, n);
+                }
+                String message = new String(out.toByteArray(), StandardCharsets.UTF_8).toLowerCase(java.util.Locale.ROOT);
+                if (isBlank(message)) return "empty";
                 if (message.contains("<html")) return "html";
                 if (message.contains("platform") || message.contains("macos") || message.contains("android")) return "platform";
                 String words = message.replace('_', ' ').replace('-', ' ');
@@ -60,14 +66,28 @@ final class SkydiveSignaling implements AutoCloseable {
                         || message.contains("entitlement") || message.contains("forbidden")
                         || message.contains("not enabled") || message.contains("authorization")) return "access";
                 if (message.contains("sdp") || message.contains("webrtc")) return "transport";
-                for (String field : java.util.List.of("keyboard", "command_extensions", "timing", "reasoning_effort",
+                for (String field : java.util.Arrays.asList("keyboard", "command_extensions", "timing", "reasoning_effort",
                         "drawing", "previews", "model", "audio", "video", "transport", "computer", "input", "session"))
                     if (message.contains(field)) return field;
                 if (message.contains("missing") || message.contains("required") || message.contains("validation"))
                     return "schema";
-                return message.stripLeading().startsWith("{") ? "json" : "other";
+                return stripLeading(message).startsWith("{") ? "json" : "other";
             } catch (IOException ignored) { return "unreadable"; }
         }
+    }
+
+    private static boolean isBlank(String value) {
+        if (value == null) return true;
+        for (int i = 0; i < value.length(); i++) {
+            if (!Character.isWhitespace(value.charAt(i))) return false;
+        }
+        return true;
+    }
+
+    private static String stripLeading(String value) {
+        int i = 0;
+        while (i < value.length() && Character.isWhitespace(value.charAt(i))) i++;
+        return value.substring(i);
     }
 
     private final Login login;
@@ -115,7 +135,7 @@ final class SkydiveSignaling implements AutoCloseable {
     static Answer parse(JSONObject body) throws Exception {
         JSONObject session = body.getJSONObject("session"), transport = body.getJSONObject("transport");
         if (!"webrtc".equals(transport.opt("type")) || (transport.has("dcid") && !Integer.valueOf(0).equals(transport.opt("dcid")))
-                || !(session.opt("id") instanceof String id) || id.isBlank() || id.length() > 256
+                || !(session.opt("id") instanceof String id) || isBlank(id) || id.length() > 256
                 || !(transport.opt("sdp") instanceof String sdp) || !sdp.startsWith("v=0"))
             throw new IOException("Invalid Skydive answer");
         // The service's session identifier is needed only by the peer.
@@ -132,7 +152,7 @@ final class SkydiveSignaling implements AutoCloseable {
         long deadline = clock.getAsLong() + budget;
         byte[] body = offer(sdp, PROTOTYPE_PLATFORM, ink).toString().getBytes(StandardCharsets.UTF_8);
         String credential = login.current(remaining(deadline));
-        if (credential.isBlank()) throw new IOException("Sign-in required");
+        if (isBlank(credential)) throw new IOException("Sign-in required");
         HttpsURLConnection request = (HttpsURLConnection) new URL("https://chatgpt.com/realtime/sd").openConnection();
         pending = request;
         try {

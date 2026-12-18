@@ -26,6 +26,7 @@ final class UnwrapRenderer implements GLSurfaceView.Renderer {
     private final Consumer<String> failed;
     private int model, screen, object, rotation, part, tear, body, face, illumination;
     private int quad, viewport, rect, pulse, floorLight, dotColor;
+    private final int[] quadVao = new int[1];
     private int width, height;
     private Geometry bag, ribbon, cursor, knot, tile;
     private final Scene scene;
@@ -64,6 +65,7 @@ final class UnwrapRenderer implements GLSurfaceView.Renderer {
             pulse = glGetUniformLocation(quad, "pulse");
             floorLight = glGetUniformLocation(quad, "floorLight");
             dotColor = glGetUniformLocation(quad, "dotColor");
+            glGenVertexArrays(1, quadVao, 0);
             boolean needsFoil;
             synchronized (motion) { needsFoil = motion.needsFoil(); }
             bag = ribbon = null;
@@ -208,7 +210,9 @@ final class UnwrapRenderer implements GLSurfaceView.Renderer {
             float spread = frame.cursor.radius / (float) Math.sqrt(Math.max(.5f, frame.squash));
             glUniform3f(floorLight, frame.glow, (frame.cursor.x - x) / w, w / Math.max(1, spread));
         }
+        glBindVertexArray(quadVao[0]);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        glBindVertexArray(0);
         glDisable(GL_BLEND);
     }
 }

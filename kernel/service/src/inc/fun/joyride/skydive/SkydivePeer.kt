@@ -114,7 +114,7 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
                 stage = "H.264"
                 check(encoder.supportedCodecs.isNotEmpty())
                 val builder = PeerConnectionFactory.builder().setVideoEncoderFactory(encoder)
-                    .setVideoDecoderFactory(HardwareVideoDecoderFactory(context))
+                    .setVideoDecoderFactory(DefaultVideoDecoderFactory(context))
                 val device = if (voice) JavaAudioDeviceModule.builder(owner.applicationContext).createAudioDeviceModule() else null
                 val f = try {
                     if (device != null) builder.setAudioDeviceModule(device)

@@ -148,7 +148,7 @@ class ChatLogin(context: Context) {
             request.outputStream.use { it.write(body.toByteArray()) }
             val status = request.responseCode
             if (status != 200) throw ExchangeFailed(status)
-            val result = request.inputStream.use { JSONObject(String(it.readNBytes(131072))) }
+            val result = request.inputStream.use { JSONObject(String(readBounded(it, 131072))) }
             val access = result.getString("access_token")
             val auth = JSONObject().put("access_token", access)
                 .put("refresh_token", result.optString("refresh_token").ifEmpty { fields["refresh_token"] })
@@ -159,5 +159,16 @@ class ChatLogin(context: Context) {
             check(store.edit().putString("session", Base64.encodeToString(bytes, Base64.NO_WRAP)).commit())
             return access
         } finally { request.disconnect() }
+    }
+
+    private fun readBounded(stream: java.io.InputStream, limit: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(4096)
+        while (out.size() < limit) {
+            val n = stream.read(buf, 0, minOf(buf.size, limit - out.size()))
+            if (n < 0) break
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 }

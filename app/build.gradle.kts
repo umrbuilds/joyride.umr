@@ -5,14 +5,19 @@ android {
     compileSdk = 37
     // F-Droid requires the APK signature block to omit Play dependency metadata.
     dependenciesInfo { includeInApk = false }
+    buildFeatures {
+        buildConfig = true
+    }
     defaultConfig {
         applicationId = "inc.fun.joyride"
-        minSdk = 33
+        minSdk = 29
         targetSdk = 37
         versionCode = 22
         versionName = "0.1.21"
-        ndk { abiFilters += "arm64-v8a" }
+        ndk { abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a")) }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        val geminiKey = providers.environmentVariable("GEMINI_API_KEY").orNull ?: ""
+        buildConfigField("String", "GEMINI_API_KEY", "\"$geminiKey\"")
     }
     sourceSets.named("main") {
         java.directories.add("../kernel/service/src")

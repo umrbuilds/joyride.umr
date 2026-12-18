@@ -78,7 +78,9 @@ final class SkyView extends KineticView {
             if (orbit != null) orbit.advance(ms * .001f, animate);
         }
         if (scene != Scene.WELCOME) return;
-        if (!landed && motion.landed() && animate) performHapticFeedback(HapticFeedbackConstants.GESTURE_END);
+        if (!landed && motion.landed() && animate && Build.VERSION.SDK_INT >= 30) {
+            performHapticFeedback(HapticFeedbackConstants.GESTURE_END);
+        }
         if (motion.opening()) listener.progress(motion);
     }
 
@@ -103,7 +105,8 @@ final class SkyView extends KineticView {
 
     private void begin() {
         settle();
-        performHapticFeedback(HapticFeedbackConstants.CONFIRM);
+        performHapticFeedback(Build.VERSION.SDK_INT >= 30
+            ? HapticFeedbackConstants.CONFIRM : HapticFeedbackConstants.VIRTUAL_KEY);
         listener.progress(motion);
         restart();
     }
@@ -119,7 +122,10 @@ final class SkyView extends KineticView {
             grip = motion.down(x, y);
             if (!motion.holding()) return false;
         }
-        if (grip) performHapticFeedback(HapticFeedbackConstants.GESTURE_START);
+        if (grip) {
+            performHapticFeedback(Build.VERSION.SDK_INT >= 30
+                ? HapticFeedbackConstants.GESTURE_START : HapticFeedbackConstants.VIRTUAL_KEY);
+        }
         return true;
     }
 
